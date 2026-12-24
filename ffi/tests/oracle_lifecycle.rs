@@ -248,6 +248,11 @@ fn map_async_completed_by_a_racing_poll_still_completes_once() {
             })
         };
 
+        // Without this the mappings can all complete before the thread has started, on a busy machine.
+        while poller.polls.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+
         let outcome = Box::new(MapOutcome {
             delivered: AtomicUsize::new(0),
             status: AtomicU32::new(u32::MAX),
