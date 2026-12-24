@@ -2,7 +2,7 @@ name: build
 
 on:
   push:
-    branches: [master]
+    branches: [master, "ci/**"]
     tags: ["v*"]
   pull_request:
   workflow_dispatch:
@@ -26,8 +26,8 @@ jobs:
     name: bindings are up to date
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
       - run: uv run --no-project --with libclang==18.1.1 bindings/generator/generate.py --check
 
   library-tests:
@@ -38,11 +38,11 @@ jobs:
         runner: [ubuntu-24.04, windows-2022, macos-15]
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libclang-dev libegl1 libgl1-mesa-dri mesa-vulkan-drivers
       # One at a time, since creating many devices at once can deadlock in the graphics drivers.
-      - run: cargo test --locked --release -p wgpu-packer-ffi -- --test-threads=1
+      - run: ./scripts/annotate.sh cargo test --locked --release -p wgpu-packer-ffi -- --test-threads=1
       - if: runner.os == 'Linux'
         run: |
           pip install --break-system-packages pyyaml
@@ -66,16 +66,16 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - if: matrix.container
         run: |
           dnf install -y clang-devel
           curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
       - run: rustup target add ${{ matrix.triple }}
-      - run: cargo build --locked --release -p wgpu-packer-ffi --target ${{ matrix.triple }}
+      - run: ./scripts/annotate.sh cargo build --locked --release -p wgpu-packer-ffi --target ${{ matrix.triple }}
       - run: ./scripts/stage-native.sh ${{ matrix.triple }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: native-${{ matrix.triple }}
           path: natives
@@ -90,20 +90,20 @@ jobs:
         runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-2022, windows-11-arm, macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           pattern: native-*
           path: natives
           merge-multiple: true
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6
         with:
           java-version: 25
           distribution: temurin
       # Vulkan on the CPU, since the machines have no GPU.
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
-      - run: ./gradlew :wgpu:test
+      - run: ./scripts/annotate.sh ./gradlew :wgpu:test
 
   release:
     # Runs for version tags. With the AUTO_RELEASE repository variable set to true, every push to master
@@ -124,7 +124,7 @@ jobs:
       OSSRH_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
       GH_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Read the version
         id: version
         run: |
@@ -140,12 +140,12 @@ jobs:
           if gh release view "v$VERSION" >/dev/null 2>&1; then RELEASED=true; fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "released=$RELEASED" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: native-*
           path: natives
           merge-multiple: true
-      - uses: actions/setup-java@v5
+      - uses: actions/setup-java@v6
         with:
           java-version: 25
           distribution: temurin
