@@ -59,7 +59,7 @@ jobs:
           - { triple: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm, container: quay.io/pypa/manylinux_2_28_aarch64 }
           - { triple: x86_64-pc-windows-msvc, runner: windows-2022 }
           - { triple: aarch64-pc-windows-msvc, runner: windows-2022 }
-          - { triple: x86_64-apple-darwin, runner: macos-15, macos: "10.13" }
+          - { triple: x86_64-apple-darwin, runner: macos-15-intel, macos: "10.13" }
           - { triple: aarch64-apple-darwin, runner: macos-15, macos: "11.0" }
     runs-on: ${{ matrix.runner }}
     container: ${{ matrix.container }}
