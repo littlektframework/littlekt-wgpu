@@ -99,7 +99,7 @@ jobs:
       - uses: actions/setup-java@v6
         with:
           java-version: 25
-          distribution: temurin
+          distribution: microsoft
       # Vulkan on the CPU, since the machines have no GPU.
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
@@ -148,7 +148,7 @@ jobs:
       - uses: actions/setup-java@v6
         with:
           java-version: 25
-          distribution: temurin
+          distribution: microsoft
       - name: Publish to Sonatype staging
         if: steps.version.outputs.released == 'false'
         run: |
