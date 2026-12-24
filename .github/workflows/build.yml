@@ -5,6 +5,14 @@ on:
     branches: [master]
     tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' && !startsWith(github.ref, 'refs/tags/') }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -14,158 +22,150 @@ defaults:
     shell: bash
 
 jobs:
-  oracle_macos:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.93.0
-      - run: cargo test -p wgpu-packer-ffi
-      - run: cargo test --release -p wgpu-packer-ffi # release: panic containment relies on panic=unwind
-      - run: python3 tests/test_checks.py && python3 tests/test_matrix.py
-
-  oracle_linux:
+  bindings:
+    name: bindings are up to date
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.93.0
-      - run: sudo apt-get update && sudo apt-get install -y mesa-utils libgl1-mesa-dri libegl1
-      - run: cargo test -p wgpu-packer-ffi
-      - run: cargo test --release -p wgpu-packer-ffi
-      # Structural suites: they run locally but were
-      # never enforced in CI — the unimplemented-stub list in particular.
-      # Linux job: the shell scripts expect a POSIX toolchain.
-      - run: python3 tests/test_version.py && python3 tests/test_unimplemented.py && python3 tests/test_ci.py && python3 tests/test_manifest.py && python3 tests/test_android_targets.py && python3 tests/test_patches.py
-      - run: bash scripts/test_pipeline.sh && bash scripts/test_packaging.sh
+      - uses: astral-sh/setup-uv@v6
+      - run: uv run --no-project --with libclang==18.1.1 bindings/generator/generate.py --check
 
-  oracle_windows:
-    runs-on: windows-2022
+  library-tests:
+    name: library tests on ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.93.0
-      - run: cargo test -p wgpu-packer-ffi
-      - run: cargo test --release -p wgpu-packer-ffi
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libclang-dev libegl1 libgl1-mesa-dri mesa-vulkan-drivers
+      # One at a time, since creating many devices at once can deadlock in the graphics drivers.
+      - run: cargo test --locked --release -p wgpu-packer-ffi -- --test-threads=1
+      - if: runner.os == 'Linux'
+        run: |
+          pip install --break-system-packages pyyaml
+          for test in tests/test_*.py; do python3 "$test"; done
 
-  oracle_ios_simulator:
-    # The simulator is a device of its own: the three host oracles stayed
-    # green while wgpu-hal aborted every device open on it.
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.93.0
-          targets: aarch64-apple-ios-sim
-      - run: scripts/test-ios-simulator.sh
-
-  cinterop_smoke:
-    # The contract as the real consumer sees it —
-    # Kotlin/Native cinterop against packaging/wgpu.def + the static
-    # library, then a Kotlin program that RUNS and checks the values the
-    # header declares (GetLimits status, GetVersion, enumeration,
-    # FreeMembers). This is where the GetLimits return-type regression
-    # (invisible to the Rust oracles) would have been caught.
-    # ubuntu + linux_x64 prebuilt: same cinterop pipeline, no macOS
-    # runner queue (the macOS jobs of this org get cancelled past the
-    # spending limit).
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.93.0
-      - run: sudo apt-get update && sudo apt-get install -y libgl1-mesa-dri libegl1
-      - run: cargo build --release -p wgpu-packer-ffi
-      - run: |
-          curl -sL https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-native-prebuilt-linux-x86_64-2.4.21.tar.gz -o /tmp/kn.tar.gz
-          mkdir -p /tmp/kn && tar -xzf /tmp/kn.tar.gz -C /tmp/kn --strip-components=1
-          echo "/tmp/kn/bin" >> "$GITHUB_PATH"
-      - run: bash scripts/cinterop-smoke.sh
-
-  build:
-    needs: [oracle_macos, oracle_linux, oracle_windows]
+  native:
+    name: ${{ matrix.triple }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { target: macosArm64, runner: macos-15 }
-          - { target: macosX64, runner: macos-15 }
-          - { target: iosArm64, runner: macos-15 }
-          - { target: iosSimulatorArm64, runner: macos-15 }
-          - { target: linuxX64, runner: ubuntu-24.04 }
-          - { target: linuxArm64, runner: ubuntu-24.04 }
-          - { target: windowsMsvcX64, runner: windows-2022 }
-          - { target: mingwX64, runner: ubuntu-24.04 }
-          - { target: androidNativeArm64, runner: ubuntu-24.04 }
-          - { target: androidNativeX64, runner: ubuntu-24.04 }
+          # glibc 2.28, so it runs on Linux distributions from 2018 on.
+          - { triple: x86_64-unknown-linux-gnu, runner: ubuntu-24.04, container: quay.io/pypa/manylinux_2_28_x86_64 }
+          - { triple: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm, container: quay.io/pypa/manylinux_2_28_aarch64 }
+          - { triple: x86_64-pc-windows-msvc, runner: windows-2022 }
+          - { triple: aarch64-pc-windows-msvc, runner: windows-2022 }
+          - { triple: x86_64-apple-darwin, runner: macos-15, macos: "10.13" }
+          - { triple: aarch64-apple-darwin, runner: macos-15, macos: "11.0" }
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.container }}
+    env:
+      MACOSX_DEPLOYMENT_TARGET: ${{ matrix.macos }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: matrix.container
+        run: |
+          dnf install -y clang-devel
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - run: rustup target add ${{ matrix.triple }}
+      - run: cargo build --locked --release -p wgpu-packer-ffi --target ${{ matrix.triple }}
+      - run: ./scripts/stage-native.sh ${{ matrix.triple }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: native-${{ matrix.triple }}
+          path: natives
+          if-no-files-found: error
+
+  test:
+    name: test on ${{ matrix.runner }}
+    needs: native
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm, windows-2022, windows-11-arm, macos-15, macos-15-intel]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/download-artifact@v4
         with:
-          toolchain: 1.93.0
-      - if: runner.os == 'macOS'
-        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
-      - if: matrix.target == 'linuxArm64'
+          pattern: native-*
+          path: natives
+          merge-multiple: true
+      - uses: actions/setup-java@v5
+        with:
+          java-version: 25
+          distribution: temurin
+      # Vulkan on the CPU, since the machines have no GPU.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - run: ./gradlew :wgpu:test
+
+  release:
+    # Runs for version tags. With the AUTO_RELEASE repository variable set to true, every push to master
+    # that has a version without a tag is released too.
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.ref == 'refs/heads/master' && github.event_name == 'push' && vars.AUTO_RELEASE == 'true')
+    needs: [bindings, library-tests, native, test]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency:
+      group: release
+    env:
+      SIGNING_SECRET_KEY: ${{ secrets.OSSRH_GPG_SECRET_KEY }}
+      SIGNING_PASSWORD: ${{ secrets.OSSRH_GPG_SECRET_KEY_PASSWORD }}
+      OSSRH_USERNAME: ${{ secrets.SONATYPE_USERNAME }}
+      OSSRH_PASSWORD: ${{ secrets.SONATYPE_PASSWORD }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the version
+        id: version
         run: |
-          sudo apt-get update && sudo apt-get install -y gcc-aarch64-linux-gnu
-          echo 'CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc' >> "$GITHUB_ENV"
-      - if: matrix.target == 'mingwX64'
-        run: |
-          sudo apt-get update && sudo apt-get install -y gcc-mingw-w64-x86-64
-          echo 'CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc' >> "$GITHUB_ENV"
-          echo 'CARGO_TARGET_X86_64_PC_WINDOWS_GNU_AR=x86_64-w64-mingw32-ar' >> "$GITHUB_ENV"
-      - if: contains(matrix.target, 'android')
-        # NDK 28 is the first release whose linker aligns shared-library
-        # segments on 16 KiB by default, which Google Play requires. NDK 27
-        # and older produce 4 KiB segments. The ubuntu-24.04 image ships
-        # several NDKs; pick the newest one that is at least 28.
-        run: |
-          sdk="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
-          echo "ANDROID_HOME=$sdk" >> "$GITHUB_ENV"
-          ndk="$(ls -d "$sdk"/ndk/* 2>/dev/null | sort -V | awk -F/ '{v=$(NF); split(v, p, "."); if (p[1] >= 28) last=$0} END {print last}')"
-          if [ -z "$ndk" ]; then
-            echo "no NDK >= 28 on this runner" >&2
+          set -euo pipefail
+          source <(grep '^WGPU_VERSION=' wgpu-pin.env)
+          REVISION="$(sed -n 's/^revision=//p' gradle.properties | tr -d '[:space:]')"
+          VERSION="$WGPU_VERSION.$REVISION"
+          if [[ "$GITHUB_REF" == refs/tags/* && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "::error::the tag is $GITHUB_REF_NAME but the version is $VERSION"
             exit 1
           fi
-          echo "using NDK: $ndk"
-          echo "NDK_HOME=$ndk" >> "$GITHUB_ENV"
-      - if: matrix.target == 'windowsMsvcX64'
-        uses: ilammy/msvc-dev-cmd@v1 # MSVC linker, LIB and dumpbin in PATH
-      - if: matrix.target == 'windowsMsvcX64'
-        # msvc-dev-cmd exports LIB to later steps, but the bash shell used by
-        # `run:` does not inherit it reliably; forward it explicitly so cl can
-        # resolve the SDK import libraries (user32.lib, ...).
-        shell: pwsh
-        run: |
-          if ($env:LIB) { "LIB=$env:LIB" >> $env:GITHUB_ENV }
-          else { throw "LIB is not set by msvc-dev-cmd" }
-      - if: matrix.target == 'windowsMsvcX64'
-        # Git for Windows ships its own /usr/bin/link.exe (a coreutils clone),
-        # which shadows MSVC's link.exe when cargo resolves the linker by name.
-        # Point cargo at the real linker explicitly: PATH order is not enough,
-        # because the bash shell prepends Git's usr/bin.
-        shell: pwsh
-        run: |
-          $msvc = (Get-Command link.exe -All | Where-Object { $_.Source -notlike '*Git*' } | Select-Object -First 1).Source
-          if (-not $msvc) { throw "no MSVC link.exe found" }
-          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=$msvc" >> $env:GITHUB_ENV
-          echo "using $msvc"
-      - run: ./scripts/build-target.sh ${{ matrix.target }} # + the header/symbol audit (tests/checks.py)
-      - run: ./scripts/cross-link-test.sh ${{ matrix.target }} # compile + cross static link
-      - run: ./scripts/package.sh ${{ matrix.target }} static
-      # package.sh's shared:*linux* case covers the *-linux-android triples:
-      # the cdylib (.so) is produced by the same cargo invocation as the
-      # staticlib, with the NDK linker.
-      - if: contains(fromJSON('["macosArm64","macosX64","linuxX64","linuxArm64","windowsMsvcX64","mingwX64","androidNativeArm64","androidNativeX64"]'), matrix.target)
-        run: ./scripts/package.sh ${{ matrix.target }} shared
-      - uses: actions/upload-artifact@v4
+          RELEASED=false
+          if gh release view "v$VERSION" >/dev/null 2>&1; then RELEASED=true; fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "released=$RELEASED" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
         with:
-          name: dist-${{ matrix.target }}
-          path: dist/*.tar.gz
-
+          pattern: native-*
+          path: natives
+          merge-multiple: true
+      - uses: actions/setup-java@v5
+        with:
+          java-version: 25
+          distribution: temurin
+      - name: Publish to Sonatype staging
+        if: steps.version.outputs.released == 'false'
+        run: |
+          test -n "$SIGNING_SECRET_KEY" || { echo "::error::the publishing secrets are missing"; exit 1; }
+          ./gradlew :wgpu:publishAllPublicationsToSonatypeRepository
+      - name: Release on Maven Central
+        if: steps.version.outputs.released == 'false'
+        run: |
+          TOKEN=$(printf "%s:%s" "$OSSRH_USERNAME" "$OSSRH_PASSWORD" | base64 -w0)
+          curl --fail-with-body -X POST \
+            -H "Authorization: Bearer $TOKEN" \
+            "https://ossrh-staging-api.central.sonatype.com/manual/upload/defaultRepository/com.littlekt?publishing_type=automatic"
+      - name: Create the GitHub release
+        if: steps.version.outputs.released == 'false'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" \
+            --notes "\`implementation(\"com.littlekt:wgpu:$VERSION\")\`" \
+            bindings/build/libs/wgpu-"$VERSION".jar

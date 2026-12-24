@@ -48,16 +48,6 @@ class Version(unittest.TestCase):
         )
         self.assertIn('ARCHIVE="dist/wgpu-$VERSION-$NAME-$KIND.tar.gz"', text)
 
-    def test_release_does_not_clobber(self):
-        with open(os.path.join(ROOT, ".github", "workflows", "release.yml"), encoding="utf-8") as handle:
-            text = handle.read()
-        self.assertNotIn("--clobber", text)
-
-    def test_release_triggered_on_version_tags(self):
-        with open(os.path.join(ROOT, ".github", "workflows", "release.yml"), encoding="utf-8") as handle:
-            text = handle.read()
-        self.assertIn("startsWith(github.event.workflow_run.head_branch, 'v')", text)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,51 @@
+name: update
+
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: update
+
+jobs:
+  update:
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v6
+      - name: Look for an update
+        id: update
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          python3 scripts/update.py
+      - name: Open a pull request
+        if: steps.update.outputs.branch
+        env:
+          BRANCH: ${{ steps.update.outputs.branch }}
+          TITLE: ${{ steps.update.outputs.title }}
+        run: |
+          git push origin "HEAD:refs/heads/$BRANCH"
+          gh pr create --head "$BRANCH" --base "$GITHUB_REF_NAME" --title "$TITLE" --body "$TITLE"
+          # A pull request opened with this token doesn't start the build by itself.
+          gh workflow run build.yml --ref "$BRANCH"
+      - name: Report an update that needs a hand
+        if: steps.update.outputs.problem
+        env:
+          TITLE: ${{ steps.update.outputs.title }}
+          PROBLEM: ${{ steps.update.outputs.problem }}
+        run: |
+          if [ -z "$(gh issue list --state open --search "in:title \"$TITLE\"" --json number --jq '.[].number')" ]; then
+            gh issue create --title "$TITLE" --body "$PROBLEM"
+          fi
